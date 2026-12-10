@@ -26,6 +26,8 @@ Verifica di SEO tecnica dei siti WordPress secondo lo standard Simone Web.
   node plugins/seo-tecnica/skills/seo-tecnica/scripts/seo-check.mjs https://sito.it/ chi-siamo/ blog/ blog/page/2/
   ```
 
+  Con `--sitemap` controlla anche tutti gli URL della sitemap XML (status, noindex, canonical, title/description/H1 duplicati); `--max=N` ne limita il numero.
+
 - **Checklist** `skills/seo-tecnica/references/checklist.md`: lo standard completo, con soglie e dove si sistema ogni punto.
 
 Le regole di sviluppo corrispondenti per i temi sono nel tema DNA, in `agents/rules/seo.md`.
