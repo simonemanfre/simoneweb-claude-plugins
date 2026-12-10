@@ -1,0 +1,37 @@
+# Simone Web: plugin per Claude Code
+
+Marketplace di plugin per [Claude Code](https://code.claude.com) di Simone Web.
+
+## Installazione
+
+In Claude Code (CLI o app desktop, scheda Code):
+
+```
+/plugin marketplace add <url-del-repo-git>
+/plugin install seo-tecnica@simoneweb
+```
+
+Per gli aggiornamenti: `/plugin marketplace update simoneweb`.
+
+## Plugin
+
+### seo-tecnica
+
+Verifica di SEO tecnica dei siti WordPress secondo lo standard Simone Web, ricavato da documenti di specifiche SEO tecniche di agenzie SEO.
+
+- **Skill `seo-tecnica`**: si attiva chiedendo un audit o check SEO tecnico, la verifica di un documento di specifiche SEO o la preparazione della messa online. Anche con `/seo-tecnica https://sito.it/`.
+- **Script** `skills/seo-tecnica/scripts/seo-check.mjs` (Node.js 18+, nessuna dipendenza, sola lettura): controlli di sito e per pagina, report Markdown con righe OK/KO/INFO. Si può lanciare anche a mano:
+
+  ```
+  node plugins/seo-tecnica/skills/seo-tecnica/scripts/seo-check.mjs https://sito.it/ chi-siamo/ blog/ blog/page/2/
+  ```
+
+- **Checklist** `skills/seo-tecnica/references/checklist.md`: lo standard completo, con soglie e dove si sistema ogni punto.
+
+Le regole di sviluppo corrispondenti per i temi sono nel tema DNA, in `agents/rules/seo.md`.
+
+## Aggiungere o aggiornare un plugin
+
+1. Cartella in `plugins/<nome>/` con `.claude-plugin/plugin.json` e le skill in `skills/<nome-skill>/SKILL.md`.
+2. Voce in `.claude-plugin/marketplace.json`.
+3. A ogni modifica alza `version` in entrambi i file, altrimenti chi l'ha installato non riceve l'aggiornamento.

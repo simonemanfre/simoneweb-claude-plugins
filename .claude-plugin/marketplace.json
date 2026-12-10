@@ -1,0 +1,18 @@
+{
+  "name": "simoneweb",
+  "owner": {
+    "name": "Simone Web"
+  },
+  "metadata": {
+    "description": "Plugin di Claude Code di Simone Web."
+  },
+  "plugins": [
+    {
+      "name": "seo-tecnica",
+      "source": "./plugins/seo-tecnica",
+      "description": "Verifica di SEO tecnica dei siti WordPress secondo lo standard Simone Web: script di controllo, checklist e workflow di audit.",
+      "version": "1.0.0",
+      "category": "seo"
+    }
+  ]
+}
