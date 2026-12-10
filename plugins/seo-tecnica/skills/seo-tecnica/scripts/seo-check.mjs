@@ -1,18 +1,22 @@
 #!/usr/bin/env node
 // Controllo di SEO tecnica di un sito (sola lettura, richieste GET).
-// Uso: node seo-check.mjs <home> [percorso|URL ...] [--sitemap] [--max=N]
-// Es.: node seo-check.mjs https://sito.it/ chi-siamo/ blog/ blog/page/2/ --sitemap
-// --sitemap: controlla anche tutti gli URL della sitemap XML (status, noindex, canonical, duplicati); --max=N limita gli URL (300).
+// Uso: node seo-check.mjs <home> [percorso|URL ...] [--sitemap] [--crawl] [--max=N]
+// Es.: node seo-check.mjs https://sito.it/ chi-siamo/ blog/ blog/page/2/ --crawl
+// --sitemap: controlla anche tutti gli URL della sitemap XML (status, noindex, canonical, duplicati).
+// --crawl: scansiona il sito seguendo i link interni dalla home, come Screaming Frog (link rotti, redirect,
+//          profondità, pagine orfane o fuori sitemap, duplicati, link esterni rotti). Rispetta il robots.txt.
+// --max=N: limite di URL per --sitemap e --crawl (300).
 // Stampa un report Markdown con righe OK / KO / INFO.
 
 const UA = 'Mozilla/5.0 (compatible; seo-check/1.0)';
 const flags = process.argv.slice(2).filter((a) => a.startsWith('--'));
 const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const useSitemap = flags.includes('--sitemap');
+const useCrawl = flags.includes('--crawl');
 const max = +(flags.find((f) => f.startsWith('--max='))?.split('=')[1]) || 300;
 
 if (!args.length) {
-    console.error('Uso: node seo-check.mjs <home> [percorso|URL ...] [--sitemap] [--max=N]');
+    console.error('Uso: node seo-check.mjs <home> [percorso|URL ...] [--sitemap] [--crawl] [--max=N]');
     process.exit(1);
 }
 
@@ -53,6 +57,7 @@ const sameHost = (a, b) => a.replace(/^www\./, '') === b.replace(/^www\./, '');
 const isPaged = (u) => /\/page\/\d+\/?$/.test(new URL(u).pathname);
 const seen = []; // title, description e H1 delle pagine controllate, per i duplicati
 let sitemapUrl = '';
+let robotsTxt = '';
 
 // Dati essenziali di una pagina
 function basics(html) {
@@ -129,6 +134,7 @@ async function siteChecks() {
     const r = await get(new URL('/robots.txt', home).href);
     if (r.error || r.res.status !== 200) line(home.pathname === '/' ? 'KO' : 'INFO', 'robots.txt', r.error || `status ${r.res.status}`);
     else {
+        robotsTxt = r.body;
         const sm = r.body.match(/^\s*sitemap:\s*(\S+)/gim);
         line(sm ? 'OK' : 'KO', 'robots.txt con la riga Sitemap', sm ? sm.join(', ') : 'manca');
         const bad = r.body.match(/^\s*disallow:\s*\S*(\/wp-content\/?$|\/wp-includes|\/js\/|\/css\/|\.css|\.js)\S*/gim);
@@ -338,11 +344,11 @@ async function pageChecks(url) {
 }
 
 // ---------- Tutti gli URL della sitemap (--sitemap) ----------
-async function sitemapUrls() {
+async function sitemapUrls(limit = max) {
     const urls = [];
     const queue = [sitemapUrl];
     const done = new Set();
-    while (queue.length && urls.length < max) {
+    while (queue.length && urls.length < limit) {
         const sm = queue.shift();
         if (done.has(sm)) continue;
         done.add(sm);
@@ -352,7 +358,7 @@ async function sitemapUrls() {
         if (/<sitemapindex/.test(r.body)) queue.push(...locs);
         else urls.push(...locs);
     }
-    return [...new Set(urls)].slice(0, max);
+    return [...new Set(urls)].slice(0, limit);
 }
 
 async function sitemapChecks() {
@@ -389,6 +395,201 @@ async function sitemapChecks() {
     out.push('');
 }
 
+
+// ---------- Crawl seguendo i link interni (--crawl) ----------
+const SKIP_EXT = /\.(pdf|jpe?g|png|gif|webp|avif|svg|ico|zip|rar|7z|docx?|xlsx?|pptx?|mp4|mp3|mov|webm|xml|txt|css|js|json|woff2?|ttf|eot)$/i;
+
+// Regole Disallow/Allow del gruppo "User-agent: *" (vince la regola più lunga)
+function robotsRules() {
+    const rules = [];
+    let active = false;
+    let lastWasAgent = false;
+    for (const raw of robotsTxt.split(/\r?\n/)) {
+        const l = raw.replace(/#.*/, '').trim();
+        const m = l.match(/^(user-agent|allow|disallow)\s*:\s*(.*)$/i);
+        if (!m) continue;
+        const key = m[1].toLowerCase();
+        if (key === 'user-agent') {
+            if (!lastWasAgent) active = false;
+            if (m[2].trim() === '*') active = true;
+            lastWasAgent = true;
+            continue;
+        }
+        lastWasAgent = false;
+        if (active && m[2]) rules.push({ allow: key === 'allow', len: m[2].length, re: new RegExp('^' + m[2].replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')) });
+    }
+    return (path) => {
+        const hit = rules.filter((r) => r.re.test(path)).sort((a, b) => b.len - a.len)[0];
+        return hit ? !hit.allow : false;
+    };
+}
+
+// Segue i redirect a mano per vedere le catene
+async function fetchChain(url) {
+    const chain = [];
+    let cur = url;
+    for (let hop = 0; hop < 6; hop++) {
+        let res;
+        try {
+            res = await fetch(cur, { redirect: 'manual', headers: { 'user-agent': UA } });
+        } catch (e) {
+            return { error: e.cause?.code || e.message, chain };
+        }
+        const loc = res.headers.get('location');
+        if (res.status >= 300 && res.status < 400 && loc) {
+            chain.push(`${res.status} → ${new URL(loc, cur).href}`);
+            cur = new URL(loc, cur).href;
+            continue;
+        }
+        const type = res.headers.get('content-type') || '';
+        const body = /html/i.test(type) ? await res.text() : '';
+        if (!body) res.body?.cancel?.();
+        return { status: res.status, chain, final: cur, body, type, robots: res.headers.get('x-robots-tag') || '' };
+    }
+    return { error: 'troppi redirect', chain };
+}
+
+function pageLinks(html, base) {
+    const body = (html.match(/<body\b[^>]*>([\s\S]*)<\/body>/i) || [, html])[1].replace(/<noscript\b[\s\S]*?<\/noscript>/gi, '');
+    const res = [];
+    for (const a of tags(body, 'a')) {
+        const href = (attr(a, 'href') || '').trim();
+        if (!href || /^(#|mailto:|tel:|javascript:|data:)/i.test(href)) continue;
+        try {
+            const u = new URL(href, base);
+            if (!/^https?:$/.test(u.protocol)) continue;
+            u.hash = '';
+            res.push(u.href);
+        } catch {}
+    }
+    return res;
+}
+
+async function crawlChecks() {
+    const disallowed = robotsRules();
+    const inScope = (u) => sameHost(u.hostname, home.hostname) && u.pathname.startsWith(home.pathname);
+    const pagesMap = new Map(); // url -> risultato
+    const inlinks = new Map(); // url -> Set di pagine che lo linkano
+    const external = new Map(); // url esterno -> Set di pagine
+    const queued = new Set([home.href]);
+    const queue = [{ url: home.href, depth: 0 }];
+    const skipped = { robots: new Set(), params: new Set(), files: 0 };
+    const addLink = (map, to, from) => { if (!map.has(to)) map.set(to, new Set()); map.get(to).add(from); };
+
+    let inFlight = 0;
+    const worker = async () => {
+        // Continua finché c'è coda o un'altra richiesta in corso può aggiungere link
+        while (queue.length || inFlight) {
+            if (pagesMap.size + inFlight >= max) return;
+            if (!queue.length) { await new Promise((r) => setTimeout(r, 30)); continue; }
+            const { url, depth } = queue.shift();
+            inFlight++;
+            const r = await fetchChain(url);
+            inFlight--;
+            pagesMap.set(url, { ...r, depth });
+            if (!r.body || r.status !== 200) continue;
+            if (!sameHost(new URL(r.final).hostname, home.hostname)) continue;
+            for (const l of pageLinks(r.body, r.final)) {
+                const u = new URL(l);
+                if (!inScope(u)) {
+                    if (!sameHost(u.hostname, home.hostname)) addLink(external, l, url);
+                    continue;
+                }
+                addLink(inlinks, l, url);
+                if (queued.has(l)) continue;
+                if (SKIP_EXT.test(u.pathname)) { skipped.files++; continue; }
+                if (/\/(wp-admin|wp-login\.php|wp-json|xmlrpc\.php|feed)\b/.test(u.pathname)) continue;
+                if (u.search) { skipped.params.add(l); continue; }
+                if (disallowed(u.pathname)) { skipped.robots.add(l); continue; }
+                queued.add(l);
+                queue.push({ url: l, depth: depth + 1 });
+            }
+        }
+    };
+    await Promise.all(Array.from({ length: 4 }, worker));
+
+    const truncated = queue.length > 0 || pagesMap.size >= max;
+    out.push(`## Crawl: ${pagesMap.size} URL interni${truncated ? ` (limite --max=${max} raggiunto, risultati parziali)` : ''}`, '');
+    const list = (arr, n = 15) => arr.slice(0, n).join('; ') + (arr.length > n ? ` (+${arr.length - n})` : '');
+    const from = (u) => { const s = [...(inlinks.get(u) || [])]; return s.length ? ` ← da ${s.slice(0, 3).join(', ')}${s.length > 3 ? ` (+${s.length - 3})` : ''}` : ''; };
+
+    const entries = [...pagesMap.entries()];
+    const broken = entries.filter(([, r]) => r.error || r.status >= 400);
+    line(broken.length ? 'KO' : 'OK', 'Link interni rotti (4xx, 5xx, errori)', broken.length ? `${broken.length}` : '');
+    for (const [u, r] of broken.slice(0, 20)) out.push(`  - ${u} (${r.error || r.status})${from(u)}`);
+
+    const redirected = entries.filter(([, r]) => r.chain?.length);
+    line(redirected.length ? 'KO' : 'OK', 'Link interni verso redirect (vanno aggiornati all\'URL finale)', redirected.length ? `${redirected.length}` : '');
+    for (const [u, r] of redirected.slice(0, 20)) out.push(`  - ${u} → ${r.chain.join(' → ')}${from(u)}`);
+    const chains = redirected.filter(([, r]) => r.chain.length > 1);
+    line(chains.length ? 'KO' : 'OK', 'Catene di redirect (più di un passaggio)', chains.length ? list(chains.map(([u, r]) => `${u} (${r.chain.length} passaggi)`)) : '');
+
+    const ok = entries.filter(([, r]) => r.status === 200 && r.body && !r.chain?.length);
+    const info = ok.map(([u, r]) => { const b = basics(r.body); return { url: u, depth: r.depth, ...b, noindex: /noindex/i.test(b.robots + ' ' + r.robots) }; });
+    const deep = info.filter((p) => p.depth > 4);
+    const maxDepth = Math.max(0, ...info.map((p) => p.depth));
+    line(deep.length ? 'KO' : 'OK', `Profondità massima ${maxDepth} clic dalla home (obiettivo 3-4)`, deep.length ? `oltre 4 clic: ${list(deep.map((p) => `${p.url} (${p.depth})`))}` : '');
+
+    const noindexCount = info.filter((p) => p.noindex).length;
+    if (noindexCount) line('INFO', 'Pagine in noindex raggiunte dai link', `${noindexCount} su ${info.length}`);
+    const indexable = info.filter((p) => !p.noindex && (!p.canonical || norm(p.canonical) === norm(p.url)));
+    const nonSelf = info.filter((p) => p.canonical && norm(p.canonical) !== norm(p.url) && !isPaged(p.url));
+    if (nonSelf.length) line('INFO', 'Pagine con canonical verso un altro URL', list(nonSelf.map((p) => `${p.url} → ${p.canonical}`)));
+    const noTitle = info.filter((p) => !p.title);
+    const noDesc = info.filter((p) => !p.desc);
+    const badH1 = info.filter((p) => p.h1.length !== 1);
+    line(noTitle.length ? 'KO' : 'OK', 'Pagine senza title', list(noTitle.map((p) => p.url)));
+    line(noDesc.length ? 'KO' : 'OK', 'Pagine senza description', noDesc.length ? `${noDesc.length}: ${list(noDesc.map((p) => p.url), 10)}` : '');
+    line(badH1.length ? 'KO' : 'OK', 'Pagine con un solo H1', badH1.length ? `${badH1.length} senza H1 o con più H1: ${list(badH1.map((p) => `${p.url} (${p.h1.length})`), 10)}` : '');
+    if (skipped.params.size) line('INFO', 'Link interni con parametri (non scansionati)', `${skipped.params.size}: ${list([...skipped.params], 5)}`);
+    if (skipped.robots.size) line('INFO', 'Link interni bloccati dal robots.txt (non scansionati)', `${skipped.robots.size}: ${list([...skipped.robots], 5)}`);
+
+    // Confronto con la sitemap
+    if (sitemapUrl) {
+        const inMap = new Set((await sitemapUrls(5000)).map(norm));
+        const crawled = new Set(ok.map(([u]) => norm(u)));
+        const outside = indexable.filter((p) => !inMap.has(norm(p.url)) && !isPaged(p.url));
+        line(outside.length ? 'KO' : 'OK', 'Pagine indicizzabili linkate ma assenti dalla sitemap', outside.length ? `${outside.length}: ${list(outside.map((p) => p.url), 10)}` : '');
+        if (!truncated) {
+            const orphans = [...inMap].filter((u) => !crawled.has(u));
+            line(orphans.length ? 'KO' : 'OK', 'Pagine orfane (in sitemap ma non raggiungibili dai link)', orphans.length ? `${orphans.length}: ${list(orphans, 10)}` : '');
+        } else line('INFO', 'Pagine orfane', 'non calcolate: crawl parziale, alza --max');
+    }
+
+    duplicates(info.map((p) => ({ url: p.url, title: p.title, desc: p.desc, h1: p.h1[0] || '' })));
+
+    // Link esterni rotti
+    const ext = [...external.keys()].slice(0, 150);
+    const extBad = [];
+    let i = 0;
+    const extWorker = async () => {
+        while (i < ext.length) {
+            const u = ext[i++];
+            let status;
+            try {
+                let res = await fetch(u, { method: 'HEAD', redirect: 'follow', headers: { 'user-agent': UA } });
+                if (res.status === 405 || res.status === 403 || res.status === 404) {
+                    res = await fetch(u, { redirect: 'follow', headers: { 'user-agent': UA } });
+                    res.body?.cancel?.();
+                }
+                status = res.status;
+            } catch (e) {
+                status = e.cause?.code || 'errore';
+            }
+            if (typeof status !== 'number' || status >= 400) extBad.push({ u, status });
+        }
+    };
+    await Promise.all(Array.from({ length: 4 }, extWorker));
+    const blocked = (s) => s === 403 || s === 429 || s === 999; // spesso blocchi anti-bot (es. LinkedIn), da verificare a mano
+    const realBad = extBad.filter((e) => !blocked(e.status));
+    const fromExt = (u) => { const s = [...external.get(u)]; return ` ← da ${s.slice(0, 2).join(', ')}${s.length > 2 ? ` (+${s.length - 2})` : ''}`; };
+    line(realBad.length ? 'KO' : 'OK', `Link esterni rotti (${ext.length} controllati${external.size > ext.length ? ` su ${external.size}` : ''})`, realBad.length ? `${realBad.length}` : '');
+    for (const e of realBad.slice(0, 20)) out.push(`  - ${e.u} (${e.status})${fromExt(e.u)}`);
+    const blk = extBad.filter((e) => blocked(e.status));
+    if (blk.length) line('INFO', 'Link esterni che bloccano i bot (403, 429, 999): da verificare a mano', list(blk.map((e) => `${e.u} (${e.status})`), 8));
+    out.push('');
+}
+
 await siteChecks();
 for (const url of pages) await pageChecks(url);
 if (seen.length > 1) {
@@ -397,6 +598,7 @@ if (seen.length > 1) {
     out.push('');
 }
 if (useSitemap) await sitemapChecks();
+if (useCrawl) await crawlChecks();
 
 const ko = out.filter((l) => l.startsWith('- **KO**')).length;
 console.log(`# Controllo SEO tecnico\n\n${ko} KO su ${out.filter((l) => l.startsWith('- **')).length} controlli.\n\n${out.join('\n')}`);
