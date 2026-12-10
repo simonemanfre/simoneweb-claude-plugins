@@ -1,6 +1,6 @@
 ---
 name: seo-tecnica
-description: Verifica di SEO tecnica di un sito WordPress secondo lo standard Simone Web (best practice dei documenti di specifiche SEO tecniche delle agenzie). Usa quando chiedono un audit o check SEO tecnico, di verificare un documento di specifiche SEO su un sito, di preparare la messa online lato SEO, o di confrontare un nuovo documento di specifiche con lo standard.
+description: Verifica di SEO tecnica di un sito WordPress secondo lo standard Simone Web. Usa quando chiedono un audit o check SEO tecnico, di verificare un documento di specifiche SEO su un sito, di preparare la messa online lato SEO, o di confrontare un nuovo documento di specifiche con lo standard.
 ---
 
 # SEO tecnica

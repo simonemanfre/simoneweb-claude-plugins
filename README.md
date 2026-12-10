@@ -17,7 +17,7 @@ Per gli aggiornamenti: `/plugin marketplace update simoneweb`.
 
 ### seo-tecnica
 
-Verifica di SEO tecnica dei siti WordPress secondo lo standard Simone Web, ricavato da documenti di specifiche SEO tecniche di agenzie SEO.
+Verifica di SEO tecnica dei siti WordPress secondo lo standard Simone Web.
 
 - **Skill `seo-tecnica`**: si attiva chiedendo un audit o check SEO tecnico, la verifica di un documento di specifiche SEO o la preparazione della messa online. Anche con `/seo-tecnica https://sito.it/`.
 - **Script** `skills/seo-tecnica/scripts/seo-check.mjs` (Node.js 18+, nessuna dipendenza, sola lettura): controlli di sito e per pagina, report Markdown con righe OK/KO/INFO. Si può lanciare anche a mano:

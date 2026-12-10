@@ -1,6 +1,6 @@
 # Checklist SEO tecnica
 
-Standard ricavato da documenti di specifiche SEO tecniche di agenzie SEO. Ogni voce dice cosa controllare e dove si sistema: **[tema]**, **[Rank Math]**, **[plugin]** (Simone Web: Super Admin), **[hosting]**, **[redazione]**.
+Standard Simone Web di SEO tecnica per i siti WordPress. Ogni voce dice cosa controllare e dove si sistema: **[tema]**, **[Rank Math]**, **[plugin]** (Simone Web: Super Admin), **[hosting]**, **[redazione]**.
 
 ## Hosting e sicurezza
 
@@ -23,7 +23,7 @@ Standard ricavato da documenti di specifiche SEO tecniche di agenzie SEO. Ogni v
 - HTML semantico: header, nav, un solo main, article, section, aside, footer, figure/figcaption, time, mark, details/summary.
 - Ordine dell'head: http-equiv → charset → viewport → base → title → preconnect → script async → CSS → script defer → description, social, favicon (riferimento: capo.js).
 - Un solo H1; heading solo nel contenuto, non in menu, sidebar, CTA, footer.
-- Footer con ragione sociale, sede legale, P.IVA, link a privacy policy; social e form di contatto se servono. (Alcune specifiche chiedono `rel="nofollow"` sui link a social, privacy e cookie: da confermare col cliente, privacy e cookie devono comunque restare indicizzabili.)
+- Footer con ragione sociale, sede legale, P.IVA, link a privacy policy; social e form di contatto se servono. `rel="nofollow"` sui link a social, privacy e cookie solo se richiesto: privacy e cookie devono comunque restare indicizzabili.
 - Breadcrumb in tutte le pagine interne, con BreadcrumbList coerente.
 - Anchor text descrittivi (niente "Qui", "Scopri di più" da soli); pagine linkate fra loro.
 - Rendering lato server: contenuti presenti nell'HTML, non solo generati da JavaScript.
@@ -88,7 +88,7 @@ Standard ricavato da documenti di specifiche SEO tecniche di agenzie SEO. Ogni v
 | Event | Pagine evento | @id, name, startDate, endDate (ISO 8601), eventStatus, eventAttendanceMode, location, image, description, organizer, url |
 | VideoObject | Video principali | name, description, thumbnailUrl, uploadDate, contentUrl o embedUrl |
 | ContactPoint | Contatti (o dentro Organization) | contactType, email e/o telephone |
-| Service | Pagine servizio (solo in alcune specifiche) | — |
-| LocalBusiness | Contatti, sedi (solo in alcune specifiche) | — |
+| Service | Pagine servizio | — |
+| LocalBusiness | Contatti, sedi | — |
 
 Tool: Rich Results Test e Schema Markup Validator di Google.
