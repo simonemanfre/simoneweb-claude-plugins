@@ -6,6 +6,10 @@
 // --crawl: scansiona il sito seguendo i link interni dalla home, come Screaming Frog (link rotti, redirect,
 //          profondità, pagine orfane o fuori sitemap, duplicati, link esterni rotti). Rispetta il robots.txt.
 // --max=N: limite di URL per --sitemap e --crawl (300).
+// Freni per non appesantire il sito e non farsi bloccare dal firewall (--sitemap e --crawl):
+// --concurrency=N richieste in parallelo (2), --delay=ms pausa minima fra due richieste (300); rispetta il
+// Crawl-delay del robots.txt, rallenta se il server rallenta o risponde 503, si ferma un po' sui 429/503
+// (Retry-After) e interrompe dopo 5 risposte di fila 403/429/5xx o errori di rete.
 // Stampa un report Markdown con righe OK / KO / INFO.
 
 const UA = 'Mozilla/5.0 (compatible; seo-check/1.0)';
@@ -13,7 +17,23 @@ const flags = process.argv.slice(2).filter((a) => a.startsWith('--'));
 const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const useSitemap = flags.includes('--sitemap');
 const useCrawl = flags.includes('--crawl');
-const max = +(flags.find((f) => f.startsWith('--max='))?.split('=')[1]) || 300;
+const flag = (name) => flags.find((f) => f.startsWith(`--${name}=`))?.split('=')[1];
+const max = +flag('max') || 300;
+const polite = {
+    concurrency: Math.max(1, Math.min(8, +flag('concurrency') || 2)),
+    delay: Math.max(0, flag('delay') !== undefined ? +flag('delay') : 300),
+    startDelay: 0,
+    next: 0,
+    pausedUntil: 0,
+    times: [],
+    baseline: 0,
+    lastSlow: 0,
+    slowdowns: 0,
+    pauses: 0,
+    bad: 0,
+    aborted: '',
+    requests: 0,
+};
 
 if (!args.length) {
     console.error('Uso: node seo-check.mjs <home> [percorso|URL ...] [--sitemap] [--crawl] [--max=N]');
@@ -58,6 +78,85 @@ const isPaged = (u) => /\/page\/\d+\/?$/.test(new URL(u).pathname);
 const seen = []; // title, description e H1 delle pagine controllate, per i duplicati
 let sitemapUrl = '';
 let robotsTxt = '';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Retry-After in secondi o come data HTTP
+const retryAfter = (v) => {
+    if (!v) return null;
+    if (/^\d+$/.test(v.trim())) return +v * 1000;
+    const t = Date.parse(v);
+    return Number.isNaN(t) ? null : Math.max(0, t - Date.now());
+};
+
+function slowDown() {
+    if (Date.now() - polite.lastSlow < 5000) return;
+    polite.lastSlow = Date.now();
+    polite.delay = Math.min(Math.max(polite.delay * 2, 500), 5000);
+    polite.slowdowns++;
+}
+
+// Fetch "educato" verso il sito controllato: ritmo limitato, rallentamento, pause e stop di sicurezza
+async function politeFetch(url, opts = {}) {
+    for (let attempt = 0; ; attempt++) {
+        if (polite.aborted) throw new Error('crawl interrotto');
+        for (;;) {
+            const wait = Math.max(polite.pausedUntil, polite.next) - Date.now();
+            if (wait <= 0) break;
+            await sleep(wait);
+        }
+        polite.next = Date.now() + polite.delay;
+        polite.requests++;
+        const t0 = performance.now();
+        let res;
+        try {
+            res = await fetch(url, { ...opts, headers: { 'user-agent': UA } });
+        } catch (e) {
+            if (++polite.bad >= 5) polite.aborted = `5 errori di rete di fila (${e.cause?.code || e.message})`;
+            throw e;
+        }
+        const ms = performance.now() - t0;
+        const st = res.status;
+        if (st === 403 || st === 429 || st >= 500) {
+            if (++polite.bad >= 5) polite.aborted = `5 risposte di fila con errore (ultima: ${st})`;
+        } else polite.bad = 0;
+        // Tempo di risposta: base sulle prime 5 risposte, poi rallenta se la media delle ultime 5 raddoppia
+        if (st < 400) {
+            polite.times.push(ms);
+            if (polite.times.length === 5 && !polite.baseline) polite.baseline = [...polite.times].sort((a, b) => a - b)[2];
+            if (polite.times.length > 5) polite.times.shift();
+            const avg = polite.times.reduce((a, b) => a + b, 0) / polite.times.length;
+            if (polite.baseline && avg > polite.baseline * 2) slowDown();
+        }
+        if ((st === 429 || st === 503) && attempt < 2 && !polite.aborted) {
+            polite.pausedUntil = Date.now() + Math.min(retryAfter(res.headers.get('retry-after')) ?? 10000, 60000);
+            polite.pauses++;
+            slowDown();
+            res.body?.cancel?.();
+            continue;
+        }
+        return res;
+    }
+}
+
+// Crawl-delay del gruppo "User-agent: *" del robots.txt
+function applyCrawlDelay() {
+    if (polite.crawlDelayRead) return;
+    polite.crawlDelayRead = true;
+    let active = false;
+    for (const raw of robotsTxt.split(/\r?\n/)) {
+        const m = raw.replace(/#.*/, '').trim().match(/^(user-agent|crawl-delay)\s*:\s*(.*)$/i);
+        if (!m) continue;
+        if (/user-agent/i.test(m[1])) active = m[2].trim() === '*';
+        else if (active && +m[2] > 0) polite.delay = Math.max(polite.delay, Math.min(+m[2], 30) * 1000);
+    }
+    polite.startDelay = polite.delay;
+}
+
+function politeReport() {
+    line(polite.aborted ? 'KO' : 'OK', 'Ritmo delle richieste', `${polite.requests} richieste, ${polite.concurrency} in parallelo, pausa ${polite.startDelay} ms${polite.delay !== polite.startDelay ? ` → ${polite.delay} ms` : ''}${polite.slowdowns ? `, ${polite.slowdowns} rallentamenti` : ''}${polite.pauses ? `, ${polite.pauses} pause su 429/503` : ''}`);
+    if (polite.aborted) line('KO', 'Controllo interrotto per sicurezza', `${polite.aborted}: il firewall potrebbe bloccare le richieste o il sito è in difficoltà. Risultati parziali; riprova più tardi con --delay più alto, o metti in whitelist il tuo IP o lo user-agent "seo-check" nel firewall per la durata dell'audit.`);
+}
 
 // Dati essenziali di una pagina
 function basics(html) {
@@ -352,8 +451,12 @@ async function sitemapUrls(limit = max) {
         const sm = queue.shift();
         if (done.has(sm)) continue;
         done.add(sm);
-        const r = await get(sm);
-        if (r.error || r.res.status !== 200) continue;
+        let r;
+        try {
+            const res = await politeFetch(sm);
+            r = { res, body: await res.text() };
+        } catch { continue; }
+        if (r.res.status !== 200) continue;
         const locs = [...r.body.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)/g)].map((m) => decode(m[1]));
         if (/<sitemapindex/.test(r.body)) queue.push(...locs);
         else urls.push(...locs);
@@ -362,6 +465,7 @@ async function sitemapUrls(limit = max) {
 }
 
 async function sitemapChecks() {
+    applyCrawlDelay();
     const urls = sitemapUrl ? await sitemapUrls() : [];
     out.push(`## Sitemap XML: ${urls.length} URL${urls.length >= max ? ` (limite --max=${max})` : ''}`, '');
     if (!urls.length) {
@@ -373,9 +477,16 @@ async function sitemapChecks() {
     const bad = { status: [], noindex: [], canonical: [] };
     let i = 0;
     const worker = async () => {
-        while (i < urls.length) {
+        while (i < urls.length && !polite.aborted) {
             const u = urls[i++];
-            const p = await get(u);
+            let p;
+            try {
+                const res = await politeFetch(u);
+                p = { res, body: await res.text(), url: res.url || u };
+            } catch (e) {
+                if (polite.aborted) break;
+                p = { error: e.cause?.code || e.message };
+            }
             if (p.error || p.res.status !== 200 || p.res.redirected) {
                 bad.status.push(`${u} (${p.error || (p.res.redirected ? 'redirect a ' + p.url : p.res.status)})`);
                 continue;
@@ -386,7 +497,8 @@ async function sitemapChecks() {
             rows.push({ url: u, title: b.title, desc: b.desc, h1: b.h1[0] || '' });
         }
     };
-    await Promise.all(Array.from({ length: 4 }, worker));
+    await Promise.all(Array.from({ length: polite.concurrency }, worker));
+    politeReport();
     const list = (arr) => arr.slice(0, 10).join(', ') + (arr.length > 10 ? ` (+${arr.length - 10})` : '');
     line(bad.status.length ? 'KO' : 'OK', 'URL in sitemap con status 200, senza redirect', bad.status.length ? `${bad.status.length}: ${list(bad.status)}` : '');
     line(bad.noindex.length ? 'KO' : 'OK', 'URL in sitemap indicizzabili', bad.noindex.length ? `${bad.noindex.length} in noindex: ${list(bad.noindex)}` : '');
@@ -431,9 +543,9 @@ async function fetchChain(url) {
     for (let hop = 0; hop < 6; hop++) {
         let res;
         try {
-            res = await fetch(cur, { redirect: 'manual', headers: { 'user-agent': UA } });
+            res = await politeFetch(cur, { redirect: 'manual' });
         } catch (e) {
-            return { error: e.cause?.code || e.message, chain };
+            return { error: e.cause?.code || e.message, chain, aborted: !!polite.aborted };
         }
         const loc = res.headers.get('location');
         if (res.status >= 300 && res.status < 400 && loc) {
@@ -466,6 +578,7 @@ function pageLinks(html, base) {
 }
 
 async function crawlChecks() {
+    applyCrawlDelay();
     const disallowed = robotsRules();
     const inScope = (u) => sameHost(u.hostname, home.hostname) && u.pathname.startsWith(home.pathname);
     const pagesMap = new Map(); // url -> risultato
@@ -480,12 +593,13 @@ async function crawlChecks() {
     const worker = async () => {
         // Continua finché c'è coda o un'altra richiesta in corso può aggiungere link
         while (queue.length || inFlight) {
-            if (pagesMap.size + inFlight >= max) return;
+            if (polite.aborted || pagesMap.size + inFlight >= max) return;
             if (!queue.length) { await new Promise((r) => setTimeout(r, 30)); continue; }
             const { url, depth } = queue.shift();
             inFlight++;
             const r = await fetchChain(url);
             inFlight--;
+            if (r.aborted) { queue.unshift({ url, depth }); return; }
             pagesMap.set(url, { ...r, depth });
             if (!r.body || r.status !== 200) continue;
             if (!sameHost(new URL(r.final).hostname, home.hostname)) continue;
@@ -506,10 +620,11 @@ async function crawlChecks() {
             }
         }
     };
-    await Promise.all(Array.from({ length: 4 }, worker));
+    await Promise.all(Array.from({ length: polite.concurrency }, worker));
 
     const truncated = queue.length > 0 || pagesMap.size >= max;
-    out.push(`## Crawl: ${pagesMap.size} URL interni${truncated ? ` (limite --max=${max} raggiunto, risultati parziali)` : ''}`, '');
+    out.push(`## Crawl: ${pagesMap.size} URL interni${polite.aborted ? ' (interrotto, risultati parziali)' : truncated ? ` (limite --max=${max} raggiunto, risultati parziali)` : ''}`, '');
+    politeReport();
     const list = (arr, n = 15) => arr.slice(0, n).join('; ') + (arr.length > n ? ` (+${arr.length - n})` : '');
     const from = (u) => { const s = [...(inlinks.get(u) || [])]; return s.length ? ` ← da ${s.slice(0, 3).join(', ')}${s.length > 3 ? ` (+${s.length - 3})` : ''}` : ''; };
 
@@ -579,7 +694,7 @@ async function crawlChecks() {
             if (typeof status !== 'number' || status >= 400) extBad.push({ u, status });
         }
     };
-    await Promise.all(Array.from({ length: 4 }, extWorker));
+    await Promise.all(Array.from({ length: polite.concurrency }, extWorker));
     const blocked = (s) => s === 403 || s === 429 || s === 999; // spesso blocchi anti-bot (es. LinkedIn), da verificare a mano
     const realBad = extBad.filter((e) => !blocked(e.status));
     const fromExt = (u) => { const s = [...external.get(u)]; return ` ← da ${s.slice(0, 2).join(', ')}${s.length > 2 ? ` (+${s.length - 2})` : ''}`; };
